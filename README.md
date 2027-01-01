@@ -8,7 +8,7 @@ Check the analog inputs and outputs of an I/O module, and put every number in yo
 
 See how it works in 5 minutes. Click the picture to open the video on YouTube.
 
-[![Watch the SignalFill video on YouTube](https://i.ytimg.com/vi/ymZWExRT6O0/maxresdefault.jpg)](https://youtu.be/ymZWExRT6O0)
+[![Watch the SignalFill video on YouTube](https://i.ytimg.com/vi/ymZWExRT6O0/maxresdefault.jpg)](https://youtu.be/eaT-ZD04cB4)
 
 ## What it is for
 
