@@ -177,3 +177,5 @@ The tests need no hardware and no window, and take less than a minute. The progr
 ## License
 
 [PolyForm Noncommercial 1.0.0](LICENSE). You may use, change and share this program for free, for any noncommercial purpose. Commercial use is not allowed. It comes without any warranty. The packages pyserial and pynput are not part of this repository and have their own licenses.
+
+**For businesses:** if you want to use SignalFill commercially, please [open a GitHub issue](https://github.com/Thapat/SignalFill/issues/new) and ask for permission first.
