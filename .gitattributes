@@ -1,0 +1,4 @@
+# keep the line endings that each system needs
+*.bat text eol=crlf
+*.command text eol=lf
+*.png binary
