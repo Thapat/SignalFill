@@ -4,6 +4,12 @@ Check the analog inputs and outputs of an I/O module, and put every number in yo
 
 ![SignalFill beside a spreadsheet](docs/signalfill.png)
 
+## Video
+
+See how it works in 5 minutes. Click the picture to open the video on YouTube.
+
+[![Watch the SignalFill video on YouTube](https://i.ytimg.com/vi/ymZWExRT6O0/maxresdefault.jpg)](https://youtu.be/ymZWExRT6O0)
+
 ## What it is for
 
 You have an I/O module in a PLC, a test bench or another automation system, and you want to know if its analog channels are right. A handheld calibrator sends or measures the true signal. The module gives or takes the raw number over Modbus.
