@@ -160,7 +160,7 @@ If something in the file is not known, the program says what it is and changes n
 
 ## Status
 
-Version 2.5 is tested with a simulated calibrator and a simulated module, on Linux, and briefly with the Windows version of Python in an emulator (Wine). **It has not been tested yet with a real calibrator or a real I/O module, and this version not yet on a real Windows PC or a Mac.** For the first check, connect nothing that can be damaged. Before you use it for a report, compare a few values with the display of your calibrator.
+Version 2.5 is tested on real hardware and works. It is also tested with a simulated calibrator and a simulated module, on Linux, and briefly with the Windows version of Python in an emulator (Wine). Not every calibrator, I/O module and computer has been tried, so for the first check, connect nothing that can be damaged. Before you use it for a report, compare a few values with the display of your calibrator.
 
 ## For developers
 
