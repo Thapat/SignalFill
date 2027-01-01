@@ -264,7 +264,11 @@ class Settings(unittest.TestCase):
         cfg["outputs"] = [row("AO 1", "I", 100, "int16")]
         cfg["steps"].update(inK="0 500", outI="4 20")
         cfg["scale"].update(I_low="4", I_high="20", I_first="5530", I_last="27648")
+        cfg["in_scale"].update(K_low="-50", K_high="150,5", K_first="-500", K_last="1505",
+                               V_first="0", V_last="5")     # no port uses V: not in the file
         text = sf.ports_to_ini(cfg)
+        self.assertIn("TC type K = -50 to 150,5 °C = register -500 to 1505", text)
+        cfg["in_scale"].update(V_first="", V_last="")
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "p.ini")
             for code in ("utf-8", "utf-8-sig", "utf-16"):
@@ -278,15 +282,21 @@ class Settings(unittest.TestCase):
                                                 "outI": "4 20"})
                 self.assertEqual(new["scale"], {k: v for k, v in cfg["scale"].items()
                                                 if k[0] == "I"})
+                self.assertEqual(new["in_scale"], cfg["in_scale"])
         port = "[INPUT 1]\nName=a\nSignal=tc k\nRegister=1\nData Type=UINT16\n"
         new = sf.ports_from_ini(port)
         self.assertEqual((new["inputs"][0]["signal"], new["outputs"]), ("K", []))
+        self.assertEqual(new["in_scale"], sf.DEFAULTS["in_scale"])      # no scale: it is off
+        new = sf.ports_from_ini(port + "[input scale]\nTC  K = 0 to 100 = 0 to 1000")
+        self.assertEqual(sf.in_unit(new, "K", 253), "25.3 °C")
         for text, problem in (
                 ("", "no ports"), ("hello", "not a ports file"), (port + port, "two times"),
                 (port + "name=b", "two lines"), (port.replace("tc k", "TC X"), "TC X"),
                 (port.replace("INPUT", "output"), "signal"), (port + "scale=2", "scale"),
                 (port.replace("Data", "x"), "not known"), (port + "[Inptu 2]", "Inptu 2"),
                 (port.replace("UINT16", ""), "nothing is given"),
+                (port + "[Input scale]\nmA = 5", "write it like this"),
+                (port + "[Output scale]\nPT100 = 0 to 1 = 0 to 1", "write it like this"),
                 (port + "[Values to send]\noutputs PT100 = 1", "outputs pt100")):
             with self.assertRaisesRegex(ValueError, problem):
                 sf.ports_from_ini(text)
@@ -315,6 +325,28 @@ class Settings(unittest.TestCase):
         for name, value in (("V_last", "0"), ("V_low", "x"), ("V_high", ""), ("V_first", "nan")):
             wrong = {**cfg, "scale": {**cfg["scale"], name: value}}
             self.assertTrue(any(k.startswith("scale.V_") for k in sf.check(wrong)), name)
+
+    def test_input_scale(self):
+        cfg = json.loads(json.dumps(sf.DEFAULTS))
+        self.assertEqual([sf.in_unit(cfg, kind, 13825) for kind in sf.SIGNALS], [""] * 12)
+        cfg["in_scale"].update(I_first="0", I_last="27648", PT100_first="0", PT100_last="1000",
+                               K_low="-100", K_first="-10000", K_last="1e4", V_low="-10",
+                               V_first="-27648", V_last="27648", J_low="x")
+        for kind, raw, text in (
+                ("I", "13825", "12.001 mA"), ("I", 0, "4.000 mA"), ("I", 5530, "7.200 mA"),
+                ("PT100", "253", "25.3 °C"), ("K", "-2504", "-25.04 °C"),
+                ("V", -6912, "-2.500 V"), ("V", "-0.1", "0.000 V"), ("I", None, ""),
+                ("I", "…", ""), ("J", 5, "")):
+            self.assertEqual(sf.in_unit(cfg, kind, raw), text, (kind, raw))
+        self.assertEqual(sf.check(cfg), {})         # J has no numbers for the register: it is off
+        again = json.loads(json.dumps(sf.DEFAULTS))
+        sf.merge(again, cfg)                        # as after a new start
+        self.assertEqual(again["in_scale"], cfg["in_scale"])
+        for name, value in (("I_last", ""), ("I_low", "x"), ("I_high", "4"), ("I_first", "nan"),
+                            ("I_first", "27648")):
+            wrong = {**cfg, "in_scale": {**cfg["in_scale"], name: value}}
+            self.assertEqual(sf.in_unit(wrong, "I", 0), "", name)
+            self.assertEqual([k[:11] for k in sf.check(wrong)], ["in_scale.I_"], name)
 
     def test_values_from_older_versions(self):
         old = {"outputs": [row("AO 1", kind="int16")], "steps": {"outV": "0 13824 27648"}}
@@ -511,6 +543,25 @@ class Measuring(unittest.TestCase):
         self.assertEqual(self.pasted, ["0", "50", "100"] * 2 + ["0", "13720"])
         self.assertEqual((s["news"], self.cal.on), ("All ports are done.", 0))
         self.assertFalse(os.path.exists(self.log))
+
+    def test_input_scale_is_only_shown(self):
+        """The mouse label shows V, mA or °C too, but the raw value is pasted."""
+        shown = []
+        self.engine.pointer.send = lambda data: shown.append((data["show"] or [""] * 2)[:2])
+        self.cfg["in_scale"].update(V_first="0", V_last="100")
+        self.cfg["inputs"] = self.cfg["inputs"][:1]
+        self.engine.do("start", "inputs", "AI 1")
+        self.run_port(3)
+        self.assertEqual(self.pasted, ["0", "50", "100"])
+        self.assertIn(["50", "AI 1   5 V → 5.000 V"], shown)
+        self.cfg["in_scale"].update(V_last="x")     # a wrong scale never stops the work
+        self.engine.do("start", "inputs", "AI 1")
+        self.until(lambda s: s["ready"])
+        self.until(lambda s: shown[-1] == ["0", "AI 1   0 V"])
+        self.cfg["in_scale"].update(V_last="100")
+        self.engine.do("start", "outputs", "AO 1")  # the calibrator already reads in V
+        self.until(lambda s: s["ready"] and s["active"]["side"] == "outputs")
+        self.until(lambda s: shown[-1] == ["0.0000", "AO 1   0 V"])
 
     def test_all_signals(self):
         for kind, s in sf.SIGNALS.items():

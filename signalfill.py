@@ -33,7 +33,7 @@ import uuid
 from collections import deque, namedtuple
 
 APP = "SignalFill"
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(HERE, "signalfill_settings.json")
 LOG_FILE = os.path.join(HERE, "signalfill_log.txt")
@@ -72,6 +72,10 @@ DEFAULTS = {
     # outputs: low to high in V or mA is first to last in the register. This is 1 to 1
     "scale": {"V_low": 0, "V_high": 10, "V_first": 0, "V_last": 10,
               "I_low": 0, "I_high": 20, "I_first": 0, "I_last": 20},
+    # inputs: optional, only to show the register in V, mA or °C too. Empty is raw values only
+    "in_scale": {f"{kind}_{end}": value for kind in SIGNALS for end, value in (
+        ("low", 4 if kind == "I" else 0), ("high", {"V": 10, "I": 20}.get(kind, 100)),
+        ("first", ""), ("last", ""))},
     "modbus": {"role": "client", "link": "tcp", "host": "192.168.1.100", "port": 502,
                "serial": "", "baud": 9600, "parity": "N", "stopbits": 1, "unit": 1,
                "order": "CDAB", "timeout": 3},
@@ -140,7 +144,7 @@ def merge(cfg, new):
             return value in CHOICES[key]
         return isinstance(value, (str, int, float))
     for key, value in new.items():
-        if key in ("steps", "modbus", "scale"):
+        if key in ("steps", "modbus", "scale", "in_scale"):
             if isinstance(value, dict):
                 cfg[key].update({k: v for k, v in value.items()
                                  if k in cfg[key] and usable(k, v)})
@@ -189,6 +193,7 @@ INI_HEAD = """; SignalFill ports. You can change this file in a text editor and 
 ; signal:        {}
 ;                (outputs: V or mA)
 ; output scale:  V or mA = register. Without it the scale is 1 to 1
+; input scale:   V, mA or °C = register, to see these units too. Without it you see raw values
 ; register type: holding or input (only for inputs)
 ; data type:     {}
 """
@@ -210,19 +215,23 @@ def ports_to_ini(cfg):
                 values.append(f"{side} {s.name} = {text}")
     head = INI_HEAD.format(", ".join(s.name for s in SIGNALS.values()), ", ".join(FORMATS))
     lines += ["", "[Values to send]"] + values
-    used = [k for k in OUTPUTS if any(r["signal"] == k for r in cfg["outputs"])]
-    if used:
-        lines += ["", "[Output scale]"]
-    for kind in used:
-        a, b, c, d = (str(cfg["scale"][f"{kind}_{end}"]).strip() for end in SCALE)
-        unit = SIGNALS[kind].unit
-        lines.append(f"{unit} = {a} to {b} {unit} = register {c} to {d}")
+    for side, name, title in (("outputs", "scale", "[Output scale]"),
+                              ("inputs", "in_scale", "[Input scale]")):
+        used = [k for k in SIGNALS if any(r["signal"] == k for r in cfg[side])
+                and (side == "outputs" or in_unit(cfg, k, 0))]
+        if used:
+            lines += ["", title]
+        for kind in used:
+            a, b, c, d = (str(cfg[name][f"{kind}_{end}"]).strip() for end in SCALE)
+            unit = SIGNALS[kind].unit
+            lines.append(f"{SIGNALS[kind].name} = {a} to {b} {unit} = register {c} to {d}")
     return head + "\n".join(lines) + "\n"
 
 
 def ports_from_ini(text):
-    """{"inputs": rows, "outputs": rows, "steps": values, "scale": ...}. A ValueError tells what is
-    wrong. A wrong register or value is no error here: the window marks it in red."""
+    """{"inputs": rows, "outputs": rows, "steps": values, "scale": ..., "in_scale": ...}. A
+    ValueError tells what is wrong. A wrong register or value is no error here: the window marks
+    it in red."""
     ini = configparser.ConfigParser(interpolation=None, default_section="\0")
     try:
         ini.read_string(text)
@@ -237,7 +246,8 @@ def ports_from_ini(text):
         names[kind.lower()] = names[s.name.lower()] = kind
         if s.name.startswith("TC"):
             names[f"tc {kind}".lower()] = kind
-    found = {"inputs": [], "outputs": [], "steps": {}, "scale": {}}
+    found = {"inputs": [], "outputs": [], "steps": {}, "scale": {},
+             "in_scale": dict(DEFAULTS["in_scale"])}     # no line in the file: no scale
 
     def one_of(section, key, known):
         value = " ".join(ini[section].get(key, "").split())
@@ -257,15 +267,16 @@ def ports_from_ini(text):
                 found["steps"][("in" if side == "inputs" else "out") + kind] = " ".join(
                     value.split())
             continue
-        if title == "output scale":
+        if title in ("output scale", "input scale"):
+            known, name = (OUTPUTS, "scale") if title == "output scale" else (SIGNALS, "in_scale")
             for key, value in ini[section].items():
-                kind = names.get(key)
-                m = re.fullmatch(r"(\S+) to (\S+)(?: m?[va])? ?= ?(?:register )?(\S+) to (\S+)",
-                                 " ".join(value.lower().split()))
-                if kind not in OUTPUTS or not m:
+                kind = names.get(" ".join(key.split()))
+                m = re.fullmatch(r"(\S+) to (\S+)(?: \S{0,3}[vac])? ?= ?(?:register )?"
+                                 r"(\S+) to (\S+)", " ".join(value.lower().split()))
+                if kind not in known or not m:
                     raise ValueError(f"[{section}] {key[:30]}: write it like this: "
                                      "0 to 10 V = register 0 to 27648")
-                found["scale"].update({f"{kind}_{end}": m[n] for n, end in enumerate(SCALE, 1)})
+                found[name].update({f"{kind}_{end}": m[n] for n, end in enumerate(SCALE, 1)})
             continue
         m = re.fullmatch(r"(input|output) ?\d+", title)
         if not m:
@@ -334,12 +345,29 @@ def numbers(text):
     return values
 
 
-def scale_of(cfg, kind):
-    """(low, high, first, last): low to high in V or mA is first to last in the register."""
-    scale = tuple(float(str(cfg["scale"][f"{kind}_{end}"]).replace(",", ".")) for end in SCALE)
+def scale_of(cfg, kind, name="scale"):
+    """(low, high, first, last): low to high in V, mA or °C is first to last in the register."""
+    scale = tuple(float(str(cfg[name][f"{kind}_{end}"]).replace(",", ".")) for end in SCALE)
     if not all(map(math.isfinite, scale)) or scale[0] == scale[1] or scale[2] == scale[3]:
         raise ValueError("no scale")
     return scale
+
+
+def in_unit(cfg, kind, raw):
+    """The register value of an input in V, mA or °C, with 13825 -> "12.001 mA". It is "" when
+    this kind of input has no scale, or when there is no value yet."""
+    try:
+        low, high, first, last = scale_of(cfg, kind, "in_scale")
+        value = low + (float(raw) - first) * (high - low) / (last - first)
+    except (ValueError, TypeError):
+        return ""
+    if not math.isfinite(value):
+        return ""
+    unit, digits = SIGNALS[kind].unit, SIGNALS[kind].digits
+    if unit == "°C" and abs((high - low) / (last - first)) < 0.05:
+        digits = 2                      # the register holds hundredths of a degree
+    text = f"{value:.{digits}f}" if abs(value) < 1e6 else f"{value:.3g}"
+    return f"{text if float(text) else text.lstrip('-')} {unit}"
 
 
 def to_register(row, value, scale):
@@ -412,6 +440,22 @@ def check(cfg):
                         to_register(row, v, scale)
                 except Refused as e:
                     bad[f"outputs.{row['id']}.type"] = f"{row['name']}: {e}"
+    for kind in SIGNALS:                # the scale of an input is optional
+        boxes = {end: str(cfg["in_scale"][f"{kind}_{end}"]).strip() for end in SCALE}
+        if not boxes["first"] and not boxes["last"]:
+            continue
+        wrong = []
+        for end, text in boxes.items():
+            try:
+                if not math.isfinite(float(text.replace(",", "."))):
+                    wrong.append(end)
+            except ValueError:
+                wrong.append(end)
+        for end in wrong:
+            bad[f"in_scale.{kind}_{end}"] = ("Scale: type a number, or leave both register boxes "
+                                             "empty.")
+        if not wrong and not in_unit(cfg, kind, 0):
+            bad[f"in_scale.{kind}_high"] = "Scale: use two different numbers on each side."
     m = cfg["modbus"]
     if m["link"] == "tcp":
         if m["role"] == "client" and not str(m["host"]).strip():
@@ -1450,6 +1494,9 @@ class Engine(threading.Thread):
             sub = a["row"]["name"]
             if a["sent"] is not None:
                 sub += f"   {plain(float(a['sent']))} {SIGNALS[a['kind']].unit}"
+            seen = in_unit(self.cfg, a["kind"], self.value) if a["side"] == "inputs" else ""
+            if seen:
+                sub += ("   " if a["sent"] is None else " → ") + seen
             show = [self.value or "...", sub, "ready" if self.ready else "wait"]
         elif following:
             show = [f"Move the leads to {following['name']}",
@@ -2200,7 +2247,7 @@ def app_main():
 
             def fit(_=None):
                 need, across = inner.winfo_reqheight(), max(px(w), inner.winfo_reqwidth())
-                view.itemconfig(item, width=across)     # wider for fonts with wide letters
+                view.itemconfig(item, width=max(across, view.winfo_width()))    # fill the page
                 view.configure(scrollregion=(0, 0, across, max(need, 1)), width=across,
                                height=min(need, px(h)))
                 if need > px(h):
@@ -2208,6 +2255,8 @@ def app_main():
                 else:
                     bar.pack_forget()
             inner.bind("<Configure>", fit)
+            view.bind("<Configure>", lambda e: view.itemconfig(
+                item, width=max(px(w), inner.winfo_reqwidth(), e.width)))
             self.fits.append(fit)
             self.views.append(view)
             inner.view = view
@@ -2288,6 +2337,7 @@ def app_main():
                 meter.register = meter.create_text(px(10), px(85), anchor="sw",
                                                    font=font(11, "bold"), fill=METER_SOFT)
                 self.meters.append(meter)
+            meter.itemconfig(meter.register, font=(DIGITS, -px(15), "bold"), fill=METER_INK)
 
             # the list of values
             table = panel(page)
@@ -2295,7 +2345,7 @@ def app_main():
             head = tk.Canvas(table, width=px(wide) - 2, height=px(22), bg=STRIP,
                              highlightthickness=0)
             head.pack(anchor="w")
-            self.columns = (px(28), px(200), px(wide - 26))
+            self.columns, self.seen_at = (px(28), px(200), px(wide - 26)), px(wide - 118)
             self.heads = [head.create_text(x, px(11), anchor="e", font=font(11, "bold"), fill=INK,
                                            text=text)
                           for x, text in zip(self.columns, ("No.", "", ""))]
@@ -2413,13 +2463,15 @@ def app_main():
             unit = SIGNALS[row["signal"]].unit if row else ""
             steps = on["steps"] if on else self.steps_of(row)
             done = s["pasted"].get(row["id"], {}) if row else {}
-            key = json.dumps([self.side, row, self.cfg[self.side], steps, done, s["waiting"],
+            seen = {n: in_unit(self.cfg, row["signal"], text) for n, text in done.items()
+                    } if inputs else {}
+            key = json.dumps([self.side, row, self.cfg[self.side], steps, done, seen, s["waiting"],
                               self.cfg["hotkey"], self.cfg["socket"],
                               s["slow"], on and [on["step"], on["manual"]]])
             if key != self.drawn:
                 self.drawn = key
                 self.draw_port(row, inputs, on, s["waiting"], s["slow"], steps)
-                self.draw_chips(steps, done, on, " " + unit)
+                self.draw_chips(steps, done, seen, on, " " + unit)
             self.show_value(sent, self.sent_wide, "–" if not on or on["sent"] is None else plain(
                 float(on["sent"])) + " " + unit, METER_INK)
             sent.itemconfig(sent.state, text="" if not on or on["sent"] is None else
@@ -2432,6 +2484,8 @@ def app_main():
             self.show_value(read, self.read_wide, value + (
                 " " + unit if on and not inputs and value[-1].isdigit() else ""),
                 METER_INK if not on else METER_GREEN if s["ready"] else METER_AMBER)
+            value = in_unit(self.cfg, row["signal"], s["value"]) if on and inputs else ""
+            read.itemconfig(read.register, text=value and "= " + value)
             read.itemconfig(read.state, fill=METER_GREEN if s["ready"] else METER_AMBER,
                             text="" if not on else "Stable" if s["ready"] else "Not stable yet")
             self.draw_note(s)
@@ -2518,8 +2572,9 @@ def app_main():
             except ValueError:
                 return []
 
-        def draw_chips(self, steps, done, on, unit):
-            """The values to send, one line for each, with the pasted number beside it."""
+        def draw_chips(self, steps, done, seen, on, unit):
+            """The values to send, one line for each, with the pasted number beside it. seen is
+            the same number in V, mA or °C."""
             key = json.dumps([steps, unit, bool(on)])
             if key != self.chip_key:
                 self.chip_key, self.chip, self.shown_step = key, [], None
@@ -2536,7 +2591,9 @@ def app_main():
                                       c.create_text(x1, h // 2, anchor="e", text=plain(v) + unit,
                                                     font=(DIGITS, -px(13), "bold")),
                                       c.create_text(x2, h // 2, anchor="e",
-                                                    font=(DIGITS, -px(13), "bold")), None])
+                                                    font=(DIGITS, -px(13), "bold")),
+                                      c.create_text(self.seen_at, h // 2, anchor="e",
+                                                    font=(DIGITS, -px(12))), None])
                     c.pack(fill="x")
                     if on:
                         on_click(c, lambda e, n=n: self.go_to(n))
@@ -2544,13 +2601,15 @@ def app_main():
                     label(self.chips, "Set the signal by hand." if on else "No values to send.",
                           12, ink=SOFT).pack(anchor="w", padx=px(10), pady=px(3))
             for n, chip in enumerate(self.chip):
-                look = (bool(on) and on["step"] == n, done.get(str(n), ""))
-                if look != chip[4]:
-                    chip[4], (now, text), (c, number, words, read) = look, look, chip[:4]
+                look = (bool(on) and on["step"] == n, done.get(str(n), ""), seen.get(str(n), ""))
+                if look != chip[5]:
+                    chip[5], (now, text, same) = look, look
+                    c, number, words, read, other = chip[:5]
                     c.config(bg=BLUE if now else FIELD)
                     c.itemconfig(number, fill=FIELD if now else SOFT)
                     c.itemconfig(words, fill=FIELD if now else INK if on else SOFT)
                     c.itemconfig(read, text=text, fill=FIELD if now else INK)
+                    c.itemconfig(other, text=same, fill=FIELD if now else SOFT)
             step = on["step"] if on else 0
             if self.chip and step is not None and step != self.shown_step:
                 self.shown_step = step          # a long list scrolls to the current value
@@ -2583,10 +2642,11 @@ def app_main():
             self.problem.pack(fill="x", pady=px(6))
             table = panel(page)
             table.pack(fill="x")
-            strip(table, "Values to send" if self.side == "inputs" else
-                  "Values to send, and scale").pack(fill="x")
+            strip(table, "Values to send, and scale").pack(fill="x")
             self.send, self.send_kinds = self.scroll_area(table, wide, 4 * 34, 620), None
-            label(page, "Put a space between the values." if self.side == "inputs" else
+            label(page, "Put a space between the values. The scale is optional: with it you also "
+                  "see the register value in V, mA or °C. Without it, leave the register boxes "
+                  "empty. The pasted value is always the raw one." if self.side == "inputs" else
                   "The first scale is 1 to 1: 10 V sends 10. Your module may need, for example, 0 to "
                   "10 V = register 0 to 27648. Stop sends the value nearest to 0.", 12, ink=SOFT,
                   justify="left", wraplength=px(wide)).pack(anchor="w", pady=(px(5), 0))
@@ -2602,8 +2662,10 @@ def app_main():
             for w in self.send.winfo_children():
                 w.destroy()
             self.send.config(height=1)          # an empty frame keeps its old height
-            self.fields = {k: v for k, v in self.fields.items() if not k.startswith(("steps.", "scale."))}
-            who, which = ("Calibrator", "in") if self.side == "inputs" else ("Modbus", "out")
+            self.fields = {k: v for k, v in self.fields.items()
+                           if not k.startswith(("steps.", "scale.", "in_scale."))}
+            who, which, scales = ("Calibrator", "in", "in_scale") if self.side == "inputs" else (
+                "Modbus", "out", "scale")
             for n, kind in enumerate(kinds):
                 s = SIGNALS[kind]
                 text = f"{who} sends to {s.name} {self.side}" + (", °C" if s.unit == "°C" else "")
@@ -2611,16 +2673,15 @@ def app_main():
                                             pady=px(3))
                 self.entry(self.send, "steps." + which + kind, self.cfg["steps"], which + kind,
                            34).grid(row=2 * n, column=1, padx=px(12), pady=px(3), sticky="w")
-                if self.side == "outputs":
-                    label(self.send, f"Scale for {s.name} outputs").grid(
-                        row=2 * n + 1, column=0, sticky="w", padx=(px(10), 0), pady=px(3))
-                    line = frame(self.send)
-                    line.grid(row=2 * n + 1, column=1, padx=px(12), pady=px(3), sticky="w")
-                    for end, after in zip(SCALE, ("to", f"{s.unit}  =  register", "to", "")):
-                        name = f"{kind}_{end}"
-                        self.entry(line, "scale." + name, self.cfg["scale"], name, 6).pack(
-                            side="left")
-                        label(line, after).pack(side="left", padx=px(4))
+                label(self.send, f"Scale for {s.name} {self.side}").grid(
+                    row=2 * n + 1, column=0, sticky="w", padx=(px(10), 0), pady=px(3))
+                line = frame(self.send)
+                line.grid(row=2 * n + 1, column=1, padx=px(12), pady=px(3), sticky="w")
+                for end, after in zip(SCALE, ("to", f"{s.unit}  =  register", "to", "")):
+                    name = f"{kind}_{end}"
+                    self.entry(line, f"{scales}.{name}", self.cfg[scales], name, 6).pack(
+                        side="left")
+                    label(line, after).pack(side="left", padx=px(4))
             self.mark_errors()
 
         def ports_side(self, side):
@@ -2630,7 +2691,8 @@ def app_main():
         def fill_table(self):
             for w in self.table.winfo_children():
                 w.destroy()
-            self.fields = {k: v for k, v in self.fields.items() if k.startswith(("steps.", "scale."))}
+            self.fields = {k: v for k, v in self.fields.items()
+                           if k.startswith(("steps.", "scale.", "in_scale."))}
             rows, inputs = self.cfg[self.side], self.side == "inputs"
             self.count.config(text=str(len(rows)))
             heads = ["", "Name", "Signal"] + (["Register type"] if inputs else []) + [
@@ -2755,15 +2817,15 @@ def app_main():
                 self.tell(f"Not imported. {getattr(e, 'strerror', None) or e}", True)
                 return
             self.before = ("Undo: import", self.side, {
-                k: self.cfg[k] for k in ("inputs", "outputs", "steps", "scale")})
+                k: self.cfg[k] for k in ("inputs", "outputs", "steps", "scale", "in_scale")})
             self.cfg.update(new, steps={**self.cfg["steps"], **new["steps"]},
                             scale={**self.cfg["scale"], **new["scale"]})
             self.save_now()
             self.show("ports")
             other = "outputs" if self.side == "inputs" else "inputs"
             if not self.problem["text"] and any(
-                    k.startswith(other + ".") or other == "outputs" and k.startswith(
-                        ("steps.out", "scale.")) for k in self.errors):
+                    k.startswith((other + ".", *(("steps.out", "scale.") if other == "outputs"
+                                                 else ("in_scale.",)))) for k in self.errors):
                 self.tell(f"Imported, but something is not right yet in the {other}.", True)
             elif not self.problem["text"]:
                 self.tell("Imported: {} inputs, {} outputs.".format(

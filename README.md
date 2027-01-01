@@ -21,7 +21,7 @@ By hand this means: read a display, type the number in a spreadsheet, set the ne
 | Inputs | calibrator → module input → Modbus → SignalFill | the raw Modbus value |
 | Outputs | SignalFill (V or mA, with your scale) → Modbus → module output → calibrator → SignalFill | the reading of the calibrator |
 
-It pastes what it reads: there is no limit and no pass or fail, and the raw values of the inputs are not scaled. Your own spreadsheet does that.
+It pastes what it reads: there is no limit and no pass or fail, and the values of the inputs are pasted raw. Your own spreadsheet does the rest. With an optional scale, you also see the inputs in V, mA or °C while you work.
 
 ## What you need
 
@@ -41,7 +41,7 @@ First get the files: on the GitHub page press **Code**, then **Download ZIP**.
 ## The first check
 
 1. **Connection:** type the IP address of the module and press **Connect**. The calibrator is found by itself.
-2. **Ports:** press **+** to add one row for each input and output. Set the signal, the register and the data type from the manual of the module. Below the table, type the values to send, and for outputs the scale.
+2. **Ports:** press **+** to add one row for each input and output. Set the signal, the register and the data type from the manual of the module. Below the table, type the values to send, and the scale. Outputs need a scale, for inputs it is optional.
 3. **Measure:** put the leads on the port as the picture shows, and press **Start**.
 4. Click the first empty cell in your spreadsheet.
 5. When the number is green, press **F9**. The number is pasted, the next cell is selected, and the next value is sent.
@@ -98,6 +98,19 @@ While a port runs, the window shows the register value too. Data types like Int1
 
 **From version 2.4 or older:** the values for outputs were raw register values. Now type them in V or mA, and set the scale. Old values above 55 V or 60 mA are marked in red and are not sent.
 
+## Scale of the inputs (optional)
+
+Inputs show the raw register value. If you type a scale below the table on the Ports page, you also see the value in V, mA or °C: in the meter, in the list and beside the mouse pointer. So you notice at once when something is wrong. **The pasted value is always the raw one.**
+
+| Scale | The register gives | You also see |
+|---|---|---|
+| Register boxes empty (the default) | 13825 | nothing more |
+| 4 to 20 mA = register 0 to 27648 | 13825 | 12.001 mA |
+| 0 to 10 V = register 0 to 10000 | 2503 | 2.503 V |
+| 0 to 100 °C = register 0 to 1000 | 253 | 25.3 °C |
+
+There is one scale for each kind of signal. You find the numbers in the manual of the module. A wrong scale makes a good module look bad. So if a value looks strange, look at the raw value first.
+
 ## Safety
 
 - **An output gets a real signal.** Disconnect valves, drives and everything else from it first.
@@ -108,7 +121,7 @@ While a port runs, the window shows the register value too. Data types like Int1
 
 ## Save the ports in a file
 
-On the page Ports, open the drop-down **File**. **Export ports** saves all inputs and outputs with their values to send and the scale. **Import ports** replaces the ports by those of a file, and **Undo** brings the old ones back. Undo also brings back a port that you removed. So you can keep one file for each module, or write a long list in a text editor:
+On the page Ports, open the drop-down **File**. **Export ports** saves all inputs and outputs with their values to send and the scales. **Import ports** replaces the ports by those of a file, and **Undo** brings the old ones back. Undo also brings back a port that you removed. So you can keep one file for each module, or write a long list in a text editor:
 
 ```ini
 [Input 1]
@@ -130,7 +143,12 @@ outputs mA = 4 8 12 16 20
 
 [Output scale]
 mA = 4 to 20 mA = register 0 to 27648
+
+[Input scale]
+V = 0 to 10 V = register 0 to 27648
 ```
+
+The part `[Input scale]` is optional. Without it, the inputs show only raw values.
 
 If something in the file is not known, the program says what it is and changes nothing. A wrong register or value is imported and marked in red. The IP address and the other connection settings are not in the file.
 
@@ -151,7 +169,7 @@ If something in the file is not known, the program says what it is and changes n
 | The calibrator is used by another program | Close that program, or a second SignalFill |
 | No answer from the IP address | Check the address, the cable, and that both are in the same network. The usual port is 502 |
 | Register address does not exist | Subtract 1 from the register, or change between Holding and Input |
-| The numbers make no sense | Try another data type or byte order. For outputs, also check the scale |
+| The numbers make no sense | Try another data type or byte order. Also check the scale |
 | The value still moves | The module has a slow filter, or a contact is loose |
 | The calibrator has switched its output off | A mA loop is open, or a V output has a short circuit |
 | F9 does nothing | On a laptop, press Fn and F9. If the spreadsheet runs as administrator, start SignalFill as administrator too |
@@ -160,7 +178,7 @@ If something in the file is not known, the program says what it is and changes n
 
 ## Status
 
-Version 2.5 is tested on real hardware and works. It is also tested with a simulated calibrator and a simulated module, on Linux, and briefly with the Windows version of Python in an emulator (Wine). Not every calibrator, I/O module and computer has been tried, so for the first check, connect nothing that can be damaged. Before you use it for a report, compare a few values with the display of your calibrator.
+Version 2.5 is tested on real hardware and works. It is also tested with a simulated calibrator and a simulated module, on Linux, and briefly with the Windows version of Python in an emulator (Wine). The scale of the inputs is new in version 2.6 and so far tested only with simulated devices. Not every calibrator, I/O module and computer has been tried, so for the first check, connect nothing that can be damaged. Before you use it for a report, compare a few values with the display of your calibrator.
 
 ## For developers
 
